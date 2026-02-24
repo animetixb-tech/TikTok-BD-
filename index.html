@@ -1,0 +1,1418 @@
+name: tiktok_bd
+description: Bangladesh's own short video platform.
+version: 1.0.0+1
+
+environment:
+  sdk: ">=3.0.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  get: ^4.6.6 
+  video_player: ^2.8.1
+  chewie: ^1.7.1
+  firebase_core: ^2.24.2
+  firebase_auth: ^4.15.3
+  cloud_firestore: ^4.13.6
+  firebase_storage: ^11.5.6
+  image_picker: ^1.0.4
+  camera: ^0.10.5+5
+  http: ^1.1.0
+  cached_network_image: ^3.3.0
+  font_awesome_flutter: ^10.6.0
+  share_plus: ^7.2.1 # ভিডিও শেয়ার করার জন্য
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/images/
+import 'package:firebase_core/firebase_core.dart';
+import 'package:flutter/material.dart';
+import 'package:get/get.dart';
+import 'package:tiktok_bd/controllers/auth_controller.dart';
+
+void main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await Firebase.initializeApp().then((value) {
+    Get.put(AuthController());
+  });
+  runApp(const TikTokBD());
+}
+
+class TikTokBD extends StatelessWidget {
+  const TikTokBD({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return GetMaterialApp(
+      debugShowCheckedModeBanner: false,
+      title: 'TikTok BD',
+      theme: ThemeData.dark().copyWith(
+        scaffoldBackgroundColor: Colors.black,
+        // বাংলাদেশি আমেজ দিতে সিলেকশন কালার লাল-সবুজ রাখা হয়েছে
+        primaryColor: const Color(0xFF006A4E), // Bangladesh Green
+        hintColor: const Color(0xFFF42A41),    // Bangladesh Red
+        bottomNavigationBarTheme: const BottomNavigationBarThemeData(
+          backgroundColor: Colors.black,
+          selectedItemColor: Color(0xFFF42A41), // লাল
+          unselectedItemColor: Colors.white,
+        ),
+      ),
+      home: const Scaffold(
+        body: Center(
+          child: Text(
+            "TikTok BD\nআমাদের দেশের অ্যাপ",
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 28, fontWeight: FontWeight.bold, color: Colors.green),
+          ),
+        ),
+      ),
+    );
+  }
+}
+import 'package:cloud_firestore/cloud_firestore.dart';
+
+class User {
+  String name;
+  String profilePhoto;
+  String email;
+  String uid;
+  List followers;
+  List following;
+
+  User({
+    required this.name,
+    required this.email,
+    required this.uid,
+    required this.profilePhoto,
+    required this.followers,
+    required this.following,
+  });
+
+  Map<String, dynamic> toJson() => {
+    "name": name,
+    "profilePhoto": profilePhoto,
+    "email": email,
+    "uid": uid,
+    "followers": followers,
+    "following": following,
+  };
+
+  static User fromSnap(DocumentSnapshot snap) {
+    var snapshot = snap.data() as Map<String, dynamic>;
+    return User(
+      email: snapshot['email'],
+      profilePhoto: snapshot['profilePhoto'],
+      uid: snapshot['uid'],
+      name: snapshot['name'],
+      followers: snapshot['followers'],
+      following: snapshot['following'],
+    );
+  }
+}
+import 'dart:io';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_storage/firebase_storage.dart';
+import 'package:get/get.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:tiktok_bd/models/user.dart' as model;
+import 'package:cloud_firestore/cloud_firestore.dart';
+
+class AuthController extends GetxController {
+  static AuthController instance = Get.find();
+  Rx<File?>? _pickedImage;
+  File? get profilePhoto => _pickedImage?.value;
+
+  void pickImage() async {
+    final pickedImage = await ImagePicker().pickImage(source: ImageSource.gallery);
+    if (pickedImage != null) {
+      _pickedImage = Rx<File?>(File(pickedImage.path));
+      Get.snackbar('প্রোফাইল ছবি', 'সফলভাবে ছবি সিলেক্ট করা হয়েছে');
+    }
+  }
+
+  Future<String> _uploadToStorage(File image) async {
+    Reference ref = FirebaseStorage.instance
+        .ref().child('profilePics').child(FirebaseAuth.instance.currentUser!.uid);
+    UploadTask uploadTask = ref.putFile(image);
+    TaskSnapshot snap = await uploadTask;
+    return await snap.ref.getDownloadURL();
+  }
+
+  void registerUser(String username, String email, String password, File? image) async {
+    try {
+      if (username.isNotEmpty && email.isNotEmpty && password.isNotEmpty && image != null) {
+        UserCredential cred = await FirebaseAuth.instance.createUserWithEmailAndPassword(
+          email: email, password: password,
+        );
+        String downloadUrl = await _uploadToStorage(image);
+        model.User user = model.User(
+          name: username, email: email, uid: cred.user!.uid,
+          profilePhoto: downloadUrl, followers: [], following: [],
+        );
+        await FirebaseFirestore.instance.collection('users').doc(cred.user!.uid).set(user.toJson());
+        Get.snackbar('স্বাগতম', 'TikTok BD-তে আপনার একাউন্ট তৈরি সফল হয়েছে');
+      } else {
+        Get.snackbar('ভুল হয়েছে', 'সবগুলো তথ্য সঠিকভাবে দিন');
+      }
+    } catch (e) {
+      Get.snackbar('Account Error', e.toString());
+    }
+  }
+}
+import 'package:flutter/material.dart';
+import 'package:tiktok_bd/controllers/auth_controller.dart';
+
+class SignupScreen extends StatelessWidget {
+  SignupScreen({Key? key}) : super(key: key);
+
+  final TextEditingController _emailController = TextEditingController();
+  final TextEditingController _passwordController = TextEditingController();
+  final TextEditingController _usernameController = TextEditingController();
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: SingleChildScrollView(
+        child: Container(
+          padding: const EdgeInsets.all(20),
+          alignment: Alignment.center,
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              const SizedBox(height: 60),
+              const Text('TikTok BD', style: TextStyle(fontSize: 40, color: Colors.green, fontWeight: FontWeight.w900)),
+              const Text('মেড ইন বাংলাদেশ', style: TextStyle(fontSize: 18, color: Colors.redAccent)),
+              const SizedBox(height: 25),
+              GestureDetector(
+                onTap: () => AuthController.instance.pickImage(),
+                child: const CircleAvatar(
+                  radius: 64,
+                  backgroundColor: Colors.grey,
+                  backgroundImage: NetworkImage('https://www.pngitem.com/pimgs/m/150-1503945_transparent-user-png-default-user-image-png-png.png'),
+                ),
+              ),
+              const SizedBox(height: 25),
+              TextField(
+                controller: _usernameController,
+                decoration: InputDecoration(
+                  labelText: 'ইউজার নেম',
+                  prefixIcon: const Icon(Icons.person),
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                ),
+              ),
+              const SizedBox(height: 15),
+              TextField(
+                controller: _emailController,
+                decoration: InputDecoration(
+                  labelText: 'ইমেইল',
+                  prefixIcon: const Icon(Icons.email),
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                ),
+              ),
+              const SizedBox(height: 15),
+              TextField(
+                controller: _passwordController,
+                obscureText: true,
+                decoration: InputDecoration(
+                  labelText: 'পাসওয়ার্ড',
+                  prefixIcon: const Icon(Icons.lock),
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                ),
+              ),
+              const SizedBox(height: 30),
+              InkWell(
+                onTap: () => AuthController.instance.registerUser(
+                  _usernameController.text, _emailController.text, _passwordController.text, AuthController.instance.profilePhoto
+                ),
+                child: Container(
+                  width: double.infinity, height: 50,
+                  decoration: BoxDecoration(color: Colors.green, borderRadius: BorderRadius.circular(5)),
+                  child: const Center(child: Text('একাউন্ট তৈরি করুন', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold))),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+import 'package:cloud_firestore/cloud_firestore.dart';
+
+class Video {
+  String username;
+  String uid;
+  String id;
+  List likes;
+  int commentCount;
+  int shareCount;
+  String songName;
+  String caption;
+  String videoUrl;
+  String thumbnail;
+  String profilePhoto;
+
+  Video({
+    required this.username,
+    required this.uid,
+    required this.id,
+    required this.likes,
+    required this.commentCount,
+    required this.shareCount,
+    required this.songName,
+    required this.caption,
+    required this.videoUrl,
+    required this.profilePhoto,
+    required this.thumbnail,
+  });
+
+  Map<String, dynamic> toJson() => {
+        "username": username,
+        "uid": uid,
+        "profilePhoto": profilePhoto,
+        "id": id,
+        "likes": likes,
+        "commentCount": commentCount,
+        "shareCount": shareCount,
+        "songName": songName,
+        "caption": caption,
+        "videoUrl": videoUrl,
+        "thumbnail": thumbnail,
+      };
+
+  static Video fromSnap(DocumentSnapshot snap) {
+    var snapshot = snap.data() as Map<String, dynamic>;
+    return Video(
+      username: snapshot['username'],
+      uid: snapshot['uid'],
+      id: snapshot['id'],
+      likes: snapshot['likes'],
+      commentCount: snapshot['commentCount'],
+      shareCount: snapshot['shareCount'],
+      songName: snapshot['songName'],
+      caption: snapshot['caption'],
+      videoUrl: snapshot['videoUrl'],
+      profilePhoto: snapshot['profilePhoto'],
+      thumbnail: snapshot['thumbnail'],
+    );
+  }
+}
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_storage/firebase_storage.dart';
+import 'package:get/get.dart';
+import 'package:tiktok_bd/models/video.dart';
+import 'package:video_compress/video_compress.dart'; // ভিডিও সাইজ ছোট করার জন্য
+
+class UploadVideoController extends GetxController {
+  
+  // ভিডিও কম্প্রেস করা (যাতে ইউজারের এমবি কম খরচ হয়)
+  _compressVideo(String videoPath) async {
+    final compressedVideo = await VideoCompress.compressVideo(
+      videoPath,
+      quality: VideoQuality.MediumQuality,
+    );
+    return compressedVideo!.file;
+  }
+
+  // ভিডিওর জন্য থাম্বনেইল তৈরি করা
+  _getThumbnail(String videoPath) async {
+    final thumbnail = await VideoCompress.getFileThumbnail(videoPath);
+    return thumbnail;
+  }
+
+  // ফায়ারবেস স্টোরেজে ভিডিও আপলোড
+  Future<String> _uploadVideoToStorage(String id, String videoPath) async {
+    Reference ref = FirebaseStorage.instance.ref().child('videos').child(id);
+    UploadTask uploadTask = ref.putFile(await _compressVideo(videoPath));
+    TaskSnapshot snap = await uploadTask;
+    return await snap.ref.getDownloadURL();
+  }
+
+  // ফায়ারবেস স্টোরেজে থাম্বনেইল আপলোড
+  Future<String> _uploadImageToStorage(String id, String videoPath) async {
+    Reference ref = FirebaseStorage.instance.ref().child('thumbnails').child(id);
+    UploadTask uploadTask = ref.putFile(await _getThumbnail(videoPath));
+    TaskSnapshot snap = await uploadTask;
+    return await snap.ref.getDownloadURL();
+  }
+
+  // মূল আপলোড ফাংশন
+  uploadVideo(String songName, String caption, String videoPath) async {
+    try {
+      String uid = FirebaseAuth.instance.currentUser!.uid;
+      DocumentSnapshot userDoc = await FirebaseFirestore.instance.collection('users').doc(uid).get();
+      
+      var allDocs = await FirebaseFirestore.instance.collection('videos').get();
+      int len = allDocs.docs.length;
+      String id = "Video $len";
+
+      String videoUrl = await _uploadVideoToStorage(id, videoPath);
+      String thumbnail = await _uploadImageToStorage(id, videoPath);
+
+      Video video = Video(
+        username: (userDoc.data()! as Map<String, dynamic>)['name'],
+        uid: uid,
+        id: id,
+        likes: [],
+        commentCount: 0,
+        shareCount: 0,
+        songName: songName,
+        caption: caption,
+        videoUrl: videoUrl,
+        profilePhoto: (userDoc.data()! as Map<String, dynamic>)['profilePhoto'],
+        thumbnail: thumbnail,
+      );
+
+      await FirebaseFirestore.instance.collection('videos').doc(id).set(video.toJson());
+      Get.back(); // আপলোড শেষ হলে আগের পেজে ফিরে যাবে
+      Get.snackbar('সফল', 'আপনার ভিডিওটি TikTok BD-তে আপলোড হয়েছে!');
+    } catch (e) {
+      Get.snackbar('ভুল', e.toString());
+    }
+  }
+}import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_storage/firebase_storage.dart';
+import 'package:get/get.dart';
+import 'package:tiktok_bd/models/video.dart';
+import 'package:video_compress/video_compress.dart'; // ভিডিও সাইজ ছোট করার জন্য
+
+class UploadVideoController extends GetxController {
+  
+  // ভিডিও কম্প্রেস করা (যাতে ইউজারের এমবি কম খরচ হয়)
+  _compressVideo(String videoPath) async {
+    final compressedVideo = await VideoCompress.compressVideo(
+      videoPath,
+      quality: VideoQuality.MediumQuality,
+    );
+    return compressedVideo!.file;
+  }
+
+  // ভিডিওর জন্য থাম্বনেইল তৈরি করা
+  _getThumbnail(String videoPath) async {
+    final thumbnail = await VideoCompress.getFileThumbnail(videoPath);
+    return thumbnail;
+  }
+
+  // ফায়ারবেস স্টোরেজে ভিডিও আপলোড
+  Future<String> _uploadVideoToStorage(String id, String videoPath) async {
+    Reference ref = FirebaseStorage.instance.ref().child('videos').child(id);
+    UploadTask uploadTask = ref.putFile(await _compressVideo(videoPath));
+    TaskSnapshot snap = await uploadTask;
+    return await snap.ref.getDownloadURL();
+  }
+
+  // ফায়ারবেস স্টোরেজে থাম্বনেইল আপলোড
+  Future<String> _uploadImageToStorage(String id, String videoPath) async {
+    Reference ref = FirebaseStorage.instance.ref().child('thumbnails').child(id);
+    UploadTask uploadTask = ref.putFile(await _getThumbnail(videoPath));
+    TaskSnapshot snap = await uploadTask;
+    return await snap.ref.getDownloadURL();
+  }
+
+  // মূল আপলোড ফাংশন
+  uploadVideo(String songName, String caption, String videoPath) async {
+    try {
+      String uid = FirebaseAuth.instance.currentUser!.uid;
+      DocumentSnapshot userDoc = await FirebaseFirestore.instance.collection('users').doc(uid).get();
+      
+      var allDocs = await FirebaseFirestore.instance.collection('videos').get();
+      int len = allDocs.docs.length;
+      String id = "Video $len";
+
+      String videoUrl = await _uploadVideoToStorage(id, videoPath);
+      String thumbnail = await _uploadImageToStorage(id, videoPath);
+
+      Video video = Video(
+        username: (userDoc.data()! as Map<String, dynamic>)['name'],
+        uid: uid,
+        id: id,
+        likes: [],
+        commentCount: 0,
+        shareCount: 0,
+        songName: songName,
+        caption: caption,
+        videoUrl: videoUrl,
+        profilePhoto: (userDoc.data()! as Map<String, dynamic>)['profilePhoto'],
+        thumbnail: thumbnail,
+      );
+
+      await FirebaseFirestore.instance.collection('videos').doc(id).set(video.toJson());
+      Get.back(); // আপলোড শেষ হলে আগের পেজে ফিরে যাবে
+      Get.snackbar('সফল', 'আপনার ভিডিওটি TikTok BD-তে আপলোড হয়েছে!');
+    } catch (e) {
+      Get.snackbar('ভুল', e.toString());
+    }
+  }
+}
+import 'dart:io';
+import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:get/get.dart';
+import 'package:tiktok_bd/views/screens/confirm_screen.dart';
+
+class AddVideoScreen extends StatelessWidget {
+  const AddVideoScreen({Key? key}) : super(key: key);
+
+  // গ্যালারি বা ক্যামেরা থেকে ভিডিও নেওয়া
+  pickVideo(ImageSource src, BuildContext context) async {
+    final video = await ImagePicker().pickVideo(source: src);
+    if (video != null) {
+      Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (context) => ConfirmScreen(
+            videoFile: File(video.path),
+            videoPath: video.path,
+          ),
+        ),
+      );
+    }
+  }
+
+  showOptionsDialog(BuildContext context) {
+    return showDialog(
+      context: context,
+      builder: (context) => SimpleDialog(
+        children: [
+          SimpleDialogOption(
+            onTap: () => pickVideo(ImageSource.gallery, context),
+            child: const Row(children: [Icon(Icons.image), Text('  গ্যালারি থেকে নিন')]),
+          ),
+          SimpleDialogOption(
+            onTap: () => pickVideo(ImageSource.camera, context),
+            child: const Row(children: [Icon(Icons.camera_alt), Text('  ক্যামেরা দিয়ে রেকর্ড করুন')]),
+          ),
+          SimpleDialogOption(
+            onTap: () => Navigator.pop(context),
+            child: const Row(children: [Icon(Icons.cancel), Text('  বাদ দিন')]),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: Center(
+        child: InkWell(
+          onTap: () => showOptionsDialog(context),
+          child: Container(
+            width: 190, height: 50,
+            decoration: BoxDecoration(color: Colors.green),
+            child: const Center(
+              child: Text('ভিডিও আপলোড করুন', style: TextStyle(fontSize: 20, color: Colors.white, fontWeight: FontWeight.bold)),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:get/get.dart';
+import 'package:tiktok_bd/models/video.dart';
+
+class VideoController extends GetxController {
+  final Rx<List<Video>> _videoList = Rx<List<Video>>([]);
+  List<Video> get videoList => _videoList.value;
+
+  @override
+  void onInit() {
+    super.onInit();
+    // ডাটাবেস থেকে ভিডিওগুলো সরাসরি অ্যাপে নিয়ে আসা
+    _videoList.bindStream(
+      FirebaseFirestore.instance.collection('videos').snapshots().map((QuerySnapshot query) {
+        List<Video> retVal = [];
+        for (var element in query.docs) {
+          retVal.add(Video.fromSnap(element));
+        }
+        return retVal;
+      }),
+    );
+  }
+
+  // ভিডিওতে লাইক দেওয়ার শক্তিশালী লজিক
+  likeVideo(String id) async {
+    DocumentSnapshot doc = await FirebaseFirestore.instance.collection('videos').doc(id).get();
+    var uid = FirebaseAuth.instance.currentUser!.uid;
+    if ((doc.data() as dynamic)['likes'].contains(uid)) {
+      await FirebaseFirestore.instance.collection('videos').doc(id).update({
+        'likes': FieldValue.arrayRemove([uid]),
+      });
+    } else {
+      await FirebaseFirestore.instance.collection('videos').doc(id).update({
+        'likes': FieldValue.arrayUnion([uid]),
+      });
+    }
+  }
+}
+import 'package:flutter/material.dart';
+import 'package:video_player/video_player.dart';
+
+class VideoPlayerItem extends StatefulWidget {
+  final String videoUrl;
+  const VideoPlayerItem({Key? key, required this.videoUrl}) : super(key: key);
+
+  @override
+  _VideoPlayerItemState createState() => _VideoPlayerItemState();
+}
+
+class _VideoPlayerItemState extends State<VideoPlayerItem> {
+  late VideoPlayerController videoPlayerController;
+
+  @override
+  void initState() {
+    super.initState();
+    videoPlayerController = VideoPlayerController.network(widget.videoUrl)
+      ..initialize().then((value) {
+        videoPlayerController.play(); // ভিডিও অটো প্লে হবে
+        videoPlayerController.setVolume(1);
+        videoPlayerController.setLooping(true); // ভিডিও বারবার চলবে
+      });
+  }
+
+  @override
+  void dispose() {
+    super.dispose();
+    videoPlayerController.dispose(); // অ্যাপের ওপর চাপ কমাতে ভিডিও বন্ধ করা
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final size = MediaQuery.of(context).size;
+    return Container(
+      width: size.width, height: size.height,
+      color: Colors.black,
+      child: VideoPlayer(videoPlayerController),
+    );
+  }
+}
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:get/get.dart';
+import 'package:tiktok_bd/models/user.dart';
+
+class SearchUserController extends GetxController {
+  // সার্চ করা ইউজারদের লিস্ট ধরে রাখার জন্য
+  final Rx<List<User>> _searchedUsers = Rx<List<User>>([]);
+  List<User> get searchedUsers => _searchedUsers.value;
+
+  // সার্চ ফাংশন
+  searchUser(String typedUser) async {
+    _searchedUsers.bindStream(
+      FirebaseFirestore.instance
+          .collection('users')
+          .where('name', isGreaterThanOrEqualTo: typedUser) // নামের সাথে মিল থাকলে আনবে
+          .snapshots()
+          .map((QuerySnapshot query) {
+        List<User> retVal = [];
+        for (var elem in query.docs) {
+          retVal.add(User.fromSnap(elem));
+        }
+        return retVal;
+      }),
+    );
+  }
+}
+import 'package:flutter/material.dart';
+import 'package:get/get.dart';
+import 'package:tiktok_bd/controllers/search_controller.dart';
+import 'package:tiktok_bd/models/user.dart';
+import 'package:tiktok_bd/views/screens/profile_screen.dart';
+
+class SearchScreen extends StatelessWidget {
+  SearchScreen({Key? key}) : super(key: key);
+
+  final SearchUserController searchController = Get.put(SearchUserController());
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        backgroundColor: Colors.black,
+        title: TextFormField(
+          decoration: const InputDecoration(
+            filled: true,
+            fillColor: Colors.white10,
+            hintText: 'TikTok BD-তে খুঁজুন...',
+            hintStyle: TextStyle(fontSize: 18, color: Colors.grey),
+            prefixIcon: Icon(Icons.search, color: Colors.white),
+            border: InputBorder.none,
+          ),
+          onFieldSubmitted: (value) => searchController.searchUser(value),
+        ),
+      ),
+      body: Obx(() {
+        // যদি সার্চ করার পর কেউ না পাওয়া যায়
+        return searchController.searchedUsers.isEmpty
+            ? const Center(
+                child: Text(
+                  'কাকে খুঁজছেন? নাম লিখে সার্চ দিন!',
+                  style: TextStyle(fontSize: 20, color: Colors.grey, fontWeight: FontWeight.bold),
+                ),
+              )
+            : ListView.builder(
+                itemCount: searchController.searchedUsers.length,
+                itemBuilder: (context, index) {
+                  User user = searchController.searchedUsers[index];
+                  return InkWell(
+                    onTap: () => Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (context) => ProfileScreen(uid: user.uid),
+                      ),
+                    ),
+                    child: ListTile(
+                      leading: CircleAvatar(
+                        backgroundImage: NetworkImage(user.profilePhoto),
+                      ),
+                      title: Text(
+                        user.name,
+                        style: const TextStyle(fontSize: 18, color: Colors.white),
+                      ),
+                      trailing: const Icon(Icons.arrow_forward_ios, size: 15, color: Colors.grey),
+                    ),
+                  );
+                },
+              );
+      }),
+    );
+  }
+}
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:get/get.dart';
+
+class ProfileController extends GetxController {
+  final Rx<Map<String, dynamic>> _user = Rx<Map<String, dynamic>>({});
+  Map<String, dynamic> get user => _user.value;
+
+  Rx<String> _uid = "".obs;
+
+  updateUserId(String uid) {
+    _uid.value = uid;
+    getUserData();
+  }
+
+  getUserData() async {
+    List<String> thumbnails = [];
+    var myVideos = await FirebaseFirestore.instance
+        .collection('videos')
+        .where('uid', isEqualTo: _uid.value)
+        .get();
+
+    for (int i = 0; i < myVideos.docs.length; i++) {
+      thumbnails.add((myVideos.docs[i].data() as dynamic)['thumbnail']);
+    }
+
+    DocumentSnapshot userDoc = await FirebaseFirestore.instance
+        .collection('users')
+        .doc(_uid.value)
+        .get();
+    
+    final userData = userDoc.data() as dynamic;
+    String name = userData['name'];
+    String profilePhoto = userData['profilePhoto'];
+    int followers = userData['followers'].length;
+    int following = userData['following'].length;
+    bool isFollowing = userData['followers'].contains(FirebaseAuth.instance.currentUser!.uid);
+
+    _user.value = {
+      'followers': followers.toString(),
+      'following': following.toString(),
+      'isFollowing': isFollowing,
+      'name': name,
+      'profilePhoto': profilePhoto,
+      'thumbnails': thumbnails,
+    };
+    update();
+  }
+
+  // ফলো এবং আনফলো করার শক্তিশালী লজিক
+  followUser() async {
+    var doc = await FirebaseFirestore.instance.collection('users').doc(_uid.value).get();
+    var myId = FirebaseAuth.instance.currentUser!.uid;
+
+    if ((doc.data() as dynamic)['followers'].contains(myId)) {
+      // আনফলো করা
+      await FirebaseFirestore.instance.collection('users').doc(_uid.value).update({
+        'followers': FieldValue.arrayRemove([myId]),
+      });
+      await FirebaseFirestore.instance.collection('users').doc(myId).update({
+        'following': FieldValue.arrayRemove([_uid.value]),
+      });
+    } else {
+      // ফলো করা
+      await FirebaseFirestore.instance.collection('users').doc(_uid.value).update({
+        'followers': FieldValue.arrayUnion([myId]),
+      });
+      await FirebaseFirestore.instance.collection('users').doc(myId).update({
+        'following': FieldValue.arrayUnion([_uid.value]),
+      });
+    }
+    getUserData(); // ডাটা আপডেট করা
+  }
+}
+import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/material.dart';
+import 'package:get/get.dart';
+import 'package:tiktok_bd/controllers/profile_controller.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+
+class ProfileScreen extends StatefulWidget {
+  final String uid;
+  const ProfileScreen({Key? key, required this.uid}) : super(key: key);
+
+  @override
+  _ProfileScreenState createState() => _ProfileScreenState();
+}
+
+class _ProfileScreenState extends State<ProfileScreen> {
+  final ProfileController profileController = Get.put(ProfileController());
+
+  @override
+  void initState() {
+    super.initState();
+    profileController.updateUserId(widget.uid);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return GetBuilder<ProfileController>(
+      init: ProfileController(),
+      builder: (controller) {
+        if (controller.user.isEmpty) {
+          return const Center(child: CircularProgressIndicator());
+        }
+        return Scaffold(
+          appBar: AppBar(
+            backgroundColor: Colors.black,
+            title: Text(controller.user['name'], style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.white)),
+            centerTitle: true,
+            actions: const [Icon(Icons.more_horiz)],
+          ),
+          body: SafeArea(
+            child: Column(
+              children: [
+                // প্রোফাইল পিকচার
+                CircleAvatar(radius: 50, backgroundImage: NetworkImage(controller.user['profilePhoto']), backgroundColor: Colors.black),
+                const SizedBox(height: 15),
+                // ফলোয়ার্স এবং ফলোয়িং কাউন্ট
+                Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                  _buildStatColumn(controller.user['following'], "Following"),
+                  _buildStatColumn(controller.user['followers'], "Followers"),
+                  _buildStatColumn("0", "Likes"), // লাইক কাউন্ট পরে যোগ হবে
+                ]),
+                const SizedBox(height: 15),
+                // ফলো বাটন বা এডিট প্রোফাইল বাটন
+                ElevatedButton(
+                  onPressed: () {
+                    if (widget.uid == FirebaseAuth.instance.currentUser!.uid) {
+                      // প্রোফাইল এডিট করার লজিক
+                    } else {
+                      controller.followUser();
+                    }
+                  },
+                  style: ElevatedButton.styleFrom(backgroundColor: Colors.pinkAccent),
+                  child: Text(widget.uid == FirebaseAuth.instance.currentUser!.uid ? 'Edit Profile' : controller.user['isFollowing'] ? 'Unfollow' : 'Follow'),
+                ),
+                const SizedBox(height: 20),
+                // ভিডিও গ্রিড ভিউ (ইউজারের সব ভিডিও এখানে দেখাবে)
+                Expanded(
+                  child: GridView.builder(
+                    itemCount: (controller.user['thumbnails'] as List).length,
+                    gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: 3, childAspectRatio: 1, crossAxisSpacing: 5),
+                    itemBuilder: (context, index) {
+                      String thumbnail = controller.user['thumbnails'][index];
+                      return CachedNetworkImage(imageUrl: thumbnail, fit: BoxFit.cover);
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Column _buildStatColumn(String count, String label) {
+    return Column(children: [
+      Padding(padding: const EdgeInsets.symmetric(horizontal: 15), child: Text(count, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold))),
+      Text(label, style: const TextStyle(fontSize: 14, color: Colors.grey)),
+    ]);
+  }
+}
+import 'package:cloud_firestore/cloud_firestore.dart';
+
+class Comment {
+  String username;
+  String comment;
+  final datePublished;
+  List likes;
+  String profilePhoto;
+  String uid;
+  String id;
+
+  Comment({
+    required this.username,
+    required this.comment,
+    required this.datePublished,
+    required this.likes,
+    required this.profilePhoto,
+    required this.uid,
+    required this.id,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'username': username,
+        'comment': comment,
+        'datePublished': datePublished,
+        'likes': likes,
+        'profilePhoto': profilePhoto,
+        'uid': uid,
+        'id': id,
+      };
+
+  static Comment fromSnap(DocumentSnapshot snap) {
+    var snapshot = snap.data() as Map<String, dynamic>;
+    return Comment(
+      username: snapshot['username'],
+      comment: snapshot['comment'],
+      datePublished: snapshot['datePublished'],
+      likes: snapshot['likes'],
+      profilePhoto: snapshot['profilePhoto'],
+      uid: snapshot['uid'],
+      id: snapshot['id'],
+    );
+  }
+}
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:get/get.dart';
+import 'package:tiktok_bd/models/comment.dart';
+
+class CommentController extends GetxController {
+  final Rx<List<Comment>> _comments = Rx<List<Comment>>([]);
+  List<Comment> get comments => _comments.value;
+
+  String _postId = "";
+
+  updatePostId(String id) {
+    _postId = id;
+    getComments();
+  }
+
+  getComments() async {
+    _comments.bindStream(
+      FirebaseFirestore.instance
+          .collection('videos')
+          .doc(_postId)
+          .collection('comments')
+          .snapshots()
+          .map((QuerySnapshot query) {
+        List<Comment> retVal = [];
+        for (var element in query.docs) {
+          retVal.add(Comment.fromSnap(element));
+        }
+        return retVal;
+      }),
+    );
+  }
+
+  postComment(String commentText) async {
+    try {
+      if (commentText.isNotEmpty) {
+        DocumentSnapshot userDoc = await FirebaseFirestore.instance
+            .collection('users')
+            .doc(FirebaseAuth.instance.currentUser!.uid)
+            .get();
+        var allDocs = await FirebaseFirestore.instance
+            .collection('videos')
+            .doc(_postId)
+            .collection('comments')
+            .get();
+        int len = allDocs.docs.length;
+
+        Comment comment = Comment(
+          username: (userDoc.data()! as dynamic)['name'],
+          comment: commentText.trim(),
+          datePublished: DateTime.now(),
+          likes: [],
+          profilePhoto: (userDoc.data()! as dynamic)['profilePhoto'],
+          uid: FirebaseAuth.instance.currentUser!.uid,
+          id: 'Comment $len',
+        );
+        await FirebaseFirestore.instance
+            .collection('videos')
+            .doc(_postId)
+            .collection('comments')
+            .doc('Comment $len')
+            .set(comment.toJson());
+        
+        // ভিডিওর মোট কমেন্ট কাউন্ট বাড়িয়ে দেওয়া
+        DocumentSnapshot doc = await FirebaseFirestore.instance.collection('videos').doc(_postId).get();
+        await FirebaseFirestore.instance.collection('videos').doc(_postId).update({
+          'commentCount': (doc.data()! as dynamic)['commentCount'] + 1,
+        });
+      }
+    } catch (e) {
+      Get.snackbar('Error While Commenting', e.toString());
+    }
+  }
+}
+import 'package:flutter/material.dart';
+import 'package:get/get.dart';
+import 'package:tiktok_bd/controllers/comment_controller.dart';
+
+class CommentScreen extends StatelessWidget {
+  final String id;
+  CommentScreen({Key? key, required this.id}) : super(key: key);
+
+  final TextEditingController _commentController = TextEditingController();
+  final CommentController commentController = Get.put(CommentController());
+
+  @override
+  Widget build(BuildContext context) {
+    commentController.updatePostId(id);
+
+    return Scaffold(
+      appBar: AppBar(title: const Text('Comments', style: TextStyle(color: Colors.white))),
+      body: Column(
+        children: [
+          Expanded(
+            child: Obx(() {
+              return ListView.builder(
+                itemCount: commentController.comments.length,
+                itemBuilder: (context, index) {
+                  final comment = commentController.comments[index];
+                  return ListTile(
+                    leading: CircleAvatar(backgroundImage: NetworkImage(comment.profilePhoto)),
+                    title: Text("${comment.username}  ", style: const TextStyle(fontSize: 16, color: Colors.red, fontWeight: FontWeight.w700)),
+                    subtitle: Text(comment.comment, style: const TextStyle(fontSize: 15, color: Colors.white)),
+                    trailing: const Icon(Icons.favorite_border, size: 20, color: Colors.grey),
+                  );
+                },
+              );
+            }),
+          ),
+          const Divider(),
+          ListTile(
+            title: TextFormField(
+              controller: _commentController,
+              style: const TextStyle(fontSize: 16, color: Colors.white),
+              decoration: const InputDecoration(labelText: 'আপনার মন্তব্য লিখুন...', labelStyle: TextStyle(color: Colors.white)),
+            ),
+            trailing: TextButton(
+              onPressed: () {
+                commentController.postComment(_commentController.text);
+                _commentController.clear();
+              },
+              child: const Text('Post', style: TextStyle(fontSize: 16, color: Colors.blue)),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+import 'package:cloud_firestore/cloud_firestore.dart';
+
+class Message {
+  String senderId;
+  String receiverId;
+  String message;
+  final timestamp;
+
+  Message({
+    required this.senderId,
+    required this.receiverId,
+    required this.message,
+    required this.timestamp,
+  });
+
+  Map<String, dynamic> toJson() => {
+    'senderId': senderId,
+    'receiverId': receiverId,
+    'message': message,
+    'timestamp': timestamp,
+  };
+
+  static Message fromSnap(DocumentSnapshot snap) {
+    var snapshot = snap.data() as Map<String, dynamic>;
+    return Message(
+      senderId: snapshot['senderId'],
+      receiverId: snapshot['receiverId'],
+      message: snapshot['message'],
+      timestamp: snapshot['timestamp'],
+    );
+  }
+}
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:get/get.dart';
+import 'package:tiktok_bd/models/message.dart';
+
+class ChatController extends GetxController {
+  final FirebaseAuth _auth = FirebaseAuth.instance;
+  final FirebaseFirestore _firestore = FirebaseFirestore.instance;
+
+  // মেসেজ পাঠানো
+  Future<void> sendMessage(String receiverId, String message) async {
+    final String currentUserId = _auth.currentUser!.uid;
+    final Timestamp timestamp = Timestamp.now();
+
+    Message newMessage = Message(
+      senderId: currentUserId,
+      receiverId: receiverId,
+      message: message,
+      timestamp: timestamp,
+    );
+
+    // চ্যাট রুম তৈরি (senderId + receiverId)
+    List<String> ids = [currentUserId, receiverId];
+    ids.sort();
+    String chatRoomId = ids.join("_");
+
+    await _firestore
+        .collection('chat_rooms')
+        .doc(chatRoomId)
+        .collection('messages')
+        .add(newMessage.toJson());
+  }
+
+  // মেসেজ পড়া (Stream)
+  Stream<QuerySnapshot> getMessages(String userId, String otherUserId) {
+    List<String> ids = [userId, otherUserId];
+    ids.sort();
+    String chatRoomId = ids.join("_");
+
+    return _firestore
+        .collection('chat_rooms')
+        .doc(chatRoomId)
+        .collection('messages')
+        .orderBy('timestamp', descending: false)
+        .snapshots();
+  }
+}
+import 'package:flutter/material.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:get/get.dart';
+
+class SettingsScreen extends StatelessWidget {
+  const SettingsScreen({Key? key}) : super(key: key);
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Settings and Privacy', style: TextStyle(color: Colors.white)),
+        backgroundColor: Colors.black,
+      ),
+      body: ListView(
+        children: [
+          _buildSettingsTile(Icons.person, "একাউন্ট ম্যানেজ করুন", () {}),
+          _buildSettingsTile(Icons.lock, "প্রাইভেসি", () {}),
+          _buildSettingsTile(Icons.security, "সিকিউরিটি", () {}),
+          _buildSettingsTile(Icons.data_usage, "ডাটা সেভার", () {}),
+          const Divider(color: Colors.grey),
+          _buildSettingsTile(Icons.help, "হেল্প সেন্টার", () {}),
+          _buildSettingsTile(Icons.info, "আমাদের সম্পর্কে", () {}),
+          _buildSettingsTile(Icons.logout, "লগ আউট", () async {
+            await FirebaseAuth.instance.signOut();
+            Get.offAllNamed('/login'); // লগ আউট হয়ে লগইন পেজে যাবে
+          }, color: Colors.red),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSettingsTile(IconData icon, String title, VoidCallback onTap, {Color color = Colors.white}) {
+    return ListTile(
+      leading: Icon(icon, color: color),
+      title: Text(title, style: TextStyle(color: color, fontSize: 16)),
+      trailing: const Icon(Icons.arrow_forward_ios, size: 16, color: Colors.grey),
+      onTap: onTap,
+    );
+  }
+}
+import 'package:cloud_firestore/cloud_firestore.dart';
+
+class NotificationModel {
+  String username;
+  String profilePhoto;
+  String type; // 'like', 'comment', 'follow'
+  String uid;
+  final timestamp;
+
+  NotificationModel({
+    required this.username,
+    required this.profilePhoto,
+    required this.type,
+    required this.uid,
+    required this.timestamp,
+  });
+
+  Map<String, dynamic> toJson() => {
+    'username': username,
+    'profilePhoto': profilePhoto,
+    'type': type,
+    'uid': uid,
+    'timestamp': timestamp,
+  };
+
+  static NotificationModel fromSnap(DocumentSnapshot snap) {
+    var snapshot = snap.data() as Map<String, dynamic>;
+    return NotificationModel(
+      username: snapshot['username'],
+      profilePhoto: snapshot['profilePhoto'],
+      type: snapshot['type'],
+      uid: snapshot['uid'],
+      timestamp: snapshot['timestamp'],
+    );
+  }
+}
+import 'package:get/get.dart';
+
+class NavigationController extends GetxController {
+  // কোন পেজটি ওপেন থাকবে তা ট্র্যাক করবে
+  var selectedIndex = 0.obs;
+
+  void changeIndex(int index) {
+    selectedIndex.value = index;
+  }
+}
+
+import 'package:flutter/material.dart';
+import 'package:get/get.dart';
+import 'package:tiktok_bd/controllers/navigation_controller.dart';
+import 'package:tiktok_bd/views/screens/video_screen.dart'; // ধাপ ৪
+import 'package:tiktok_bd/views/screens/search_screen.dart'; // ধাপ ৫
+import 'package:tiktok_bd/views/screens/add_video_screen.dart'; // ধাপ ৩
+import 'package:tiktok_bd/views/screens/notification_screen.dart'; // ধাপ ৯
+import 'package:tiktok_bd/views/screens/profile_screen.dart'; // ধাপ ৬
+import 'package:firebase_auth/firebase_auth.dart';
+
+class MainWrapper extends StatelessWidget {
+  MainWrapper({Key? key}) : super(key: key);
+
+  final List<Widget> screens = [
+    VideoScreen(),
+    SearchScreen(),
+    const AddVideoScreen(),
+    const NotificationScreen(),
+    ProfileScreen(uid: FirebaseAuth.instance.currentUser!.uid),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final NavigationController navCtrl = Get.put(NavigationController());
+
+    return Scaffold(
+      body: Obx(() => screens[navCtrl.selectedIndex.value]),
+      bottomNavigationBar: Obx(() => BottomNavigationBar(
+        onTap: navCtrl.changeIndex,
+        currentIndex: navCtrl.selectedIndex.value,
+        type: BottomNavigationBarType.fixed,
+        backgroundColor: Colors.black,
+        selectedItemColor: Colors.green, // বাংলাদেশের সবুজের ছোঁয়া
+        unselectedItemColor: Colors.white,
+        items: const [
+          BottomNavigationBarItem(icon: Icon(Icons.home, size: 30), label: 'Home'),
+          BottomNavigationBarItem(icon: Icon(Icons.search, size: 30), label: 'Search'),
+          BottomNavigationBarItem(
+            icon: Icon(Icons.add_box, size: 45, color: Colors.red), // মাঝখানের প্লাস বাটন
+            label: '',
+          ),
+          BottomNavigationBarItem(icon: Icon(Icons.notifications, size: 30), label: 'Inbox'),
+          BottomNavigationBarItem(icon: Icon(Icons.person, size: 30), label: 'Profile'),
+        ],
+      )),
+    );
+  }
+}
+void main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await Firebase.initializeApp(); // এটি অটোমেটিক google-services.json থেকে কি খুঁজে নিবে
+  runApp(const TikTokBD());
+}// এখানে আপনার এপিআই কি বসান
+String openRouterKey = "এখানে_আপনার_এপিআই_কি_বসাবেন";
+class FirebaseConfig {
+  static const String apiKey = "আপনার_API_KEY_এখানে_বসান";
+  static const String appId = "আপনার_APP_ID_এখানে_বসান";
+  static const String messagingSenderId = "আপনার_SENDER_ID_এখানে_বসান";
+  static const String projectId = "tiktok-bd-xxxx"; // আপনার প্রোজেক্ট আইডি
+  static const String storageBucket = "tiktok-bd-xxxx.appspot.com";
+}import 'package:firebase_core/firebase_core.dart';
+import 'package:flutter/material.dart';
+import 'package:get/get.dart';
+import 'package:tiktok_bd/controllers/auth_controller.dart';
+import 'package:tiktok_bd/views/screens/main_wrapper.dart';
+import 'firebase_options.dart'; // ওপরের ফাইলটি কানেক্ট করা হলো
+
+void main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  
+  // ফায়ারবেসের সাথে অ্যাপের চূড়ান্ত সংযোগ
+  await Firebase.initializeApp(
+    options: const FirebaseOptions(
+      apiKey: FirebaseConfig.apiKey,
+      appId: FirebaseConfig.appId,
+      messagingSenderId: FirebaseConfig.messagingSenderId,
+      projectId: FirebaseConfig.projectId,
+      storageBucket: FirebaseConfig.storageBucket,
+    ),
+  ).then((value) {
+    Get.put(AuthController()); // ইউজার লগইন সিস্টেম চালু করা
+  });
+
+  runApp(const TikTokBD());
+}
+
+class TikTokBD extends StatelessWidget {
+  const TikTokBD({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return GetMaterialApp(
+      debugShowCheckedModeBanner: false,
+      title: 'TikTok BD',
+      theme: ThemeData.dark().copyWith(
+        scaffoldBackgroundColor: Colors.black,
+        primaryColor: Colors.green, // বাংলাদেশের সবুজ
+      ),
+      // অ্যাপ রান করলে সরাসরি মেইন পেজে নিয়ে যাবে
+      home: MainWrapper(), 
+    );
+  }
+}
+import 'package:flutter/material.dart';
+import 'package:get/get.dart';
+import 'package:tiktok_bd/controllers/navigation_controller.dart';
+import 'package:tiktok_bd/views/screens/video_screen.dart'; 
+import 'package:tiktok_bd/views/screens/search_screen.dart'; 
+import 'package:tiktok_bd/views/screens/add_video_screen.dart'; 
+import 'package:tiktok_bd/views/screens/notification_screen.dart'; 
+import 'package:tiktok_bd/views/screens/profile_screen.dart'; 
+import 'package:firebase_auth/firebase_auth.dart';
+
+class MainWrapper extends StatelessWidget {
+  MainWrapper({Key? key}) : super(key: key);
+
+  final NavigationController navCtrl = Get.put(NavigationController());
+
+  // ৫টি মেইন স্ক্রিন যা আমরা আগের ধাপগুলোতে তৈরি করেছি
+  final List<Widget> screens = [
+    VideoScreen(),
+    SearchScreen(),
+    const AddVideoScreen(),
+    const NotificationScreen(),
+    ProfileScreen(uid: FirebaseAuth.instance.currentUser?.uid ?? ""),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: Obx(() => screens[navCtrl.selectedIndex.value]),
+      bottomNavigationBar: Obx(() => BottomNavigationBar(
+        onTap: navCtrl.changeIndex,
+        currentIndex: navCtrl.selectedIndex.value,
+        type: BottomNavigationBarType.fixed,
+        backgroundColor: Colors.black,
+        selectedItemColor: Colors.red, // বাংলাদেশের লাল
+        unselectedItemColor: Colors.white,
+        items: const [
+          BottomNavigationBarItem(icon: Icon(Icons.home), label: 'Home'),
+          BottomNavigationBarItem(icon: Icon(Icons.search), label: 'Search'),
+          BottomNavigationBarItem(icon: Icon(Icons.add_box, size: 40), label: ''),
+          BottomNavigationBarItem(icon: Icon(Icons.notifications), label: 'Inbox'),
+          BottomNavigationBarItem(icon: Icon(Icons.person), label: 'Profile'),
+        ],
+      )),
+    );
+  }
+}
+// lib/firebase_config.dart
+import 'package:firebase_core/firebase_core.dart';
+
+class TikTokBDKeys {
+  static const String apiKey = "AIzaSyCfR5lYjKS5eXzpltJVnb1Y7miEUpMmBL0";
+  static const String appId = "1:229289075288:web:df103cc9a9085c3566e02d";
+  static const String messagingSenderId = "229289075288";
+  static const String projectId = "tiktok-bd-8a9fa"; // আপনার মেইন প্রজেক্ট আইডি
+  static const String storageBucket = "tiktok-bd-8a9fa.firebasestorage.app";
+}// lib/main.dart
+import 'package:flutter/material.dart';
+import 'package:firebase_core/firebase_core.dart';
+import 'package:get/get.dart';
+import 'package:tiktok_bd/firebase_config.dart'; // চাবির ফাইলটি কানেক্ট হলো
+import 'package:tiktok_bd/views/screens/main_wrapper.dart'; // আপনার মেইন অ্যাপ পেজ
+
+void main() async {
+  // ১. নিশ্চিত করা হলো যে সব তার ঠিক আছে
+  WidgetsFlutterBinding.ensureInitialized();
+  
+  try {
+    // ২. চাবি দিয়ে ইঞ্জিন স্টার্ট দেওয়া হলো (আপনার তথ্যগুলো এখানে ব্যবহার হচ্ছে)
+    await Firebase.initializeApp(
+      options: const FirebaseOptions(
+        apiKey: TikTokBDKeys.apiKey,
+        appId: TikTokBDKeys.appId,
+        messagingSenderId: TikTokBDKeys.messagingSenderId,
+        projectId: TikTokBDKeys.projectId,
+        storageBucket: TikTokBDKeys.storageBucket,
+      ),
+    );
+    print("অভিনন্দন! TikTok BD ইঞ্জিন সাকসেসফুলি স্টার্ট হয়েছে।");
+  } catch (e) {
+    print("ইঞ্জিন স্টার্ট নিতে পারছে না: $e");
+  }
+
+  runApp(const TikTokBDApp());
+}
+
+class TikTokBDApp extends StatelessWidget {
+  const TikTokBDApp({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return GetMaterialApp(
+      debugShowCheckedModeBanner: false,
+      title: 'TikTok BD',
+      theme: ThemeData.dark().copyWith(
+        scaffoldBackgroundColor: Colors.black,
+      ),
+      // ৩. গাড়ি স্টার্ট হলে এই পেজে চলে যাবে
+      home: MainWrapper(), 
+    );
+  }
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
